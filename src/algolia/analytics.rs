@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 pub const THROTTLE_INTERVAL: Duration = Duration::from_millis(600);
 
 /// Max `limit` the `/2/searches*` endpoints accept (Analytics API reference).
-const MAX_PAGE_LIMIT: u32 = 1000;
+pub const MAX_PAGE_LIMIT: u32 = 1000;
 
 /// A1: shared async gate enforcing a minimum interval between analytics
 /// calls. Reservation-based so concurrent callers still serialize correctly
@@ -505,7 +505,7 @@ pub async fn top_searches(
         ("endDate", end_date),
     ];
     if let Some(l) = limit {
-        params.push(("limit", l.min(MAX_PAGE_LIMIT).to_string()));
+        params.push(("limit", l.to_string()));
     }
     if let Some(o) = offset {
         params.push(("offset", o.to_string()));
@@ -538,7 +538,7 @@ pub async fn no_results(
         ("endDate", end_date),
     ];
     if let Some(l) = limit {
-        params.push(("limit", l.min(MAX_PAGE_LIMIT).to_string()));
+        params.push(("limit", l.to_string()));
     }
     if let Some(o) = offset {
         params.push(("offset", o.to_string()));

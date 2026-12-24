@@ -54,6 +54,8 @@ async fn analytics_top_searches_end_to_end_json() {
     assert_eq!(v["region"], "de");
     assert_eq!(v["rows"][0]["search"], "red mug");
     assert_eq!(v["rows"][0]["count"], 500);
+    assert_eq!(v["limit"], 100);
+    assert_eq!(v["limit_reached"], false);
     assert_eq!(v["session_ops"]["analytics_calls"], 1);
 }
 
@@ -760,4 +762,72 @@ async fn analytics_missing_credentials_fails_cleanly() {
         .as_str()
         .unwrap_or_default()
         .contains("ALGOLIA_APPLICATION_ID"));
+}
+
+/// Runs one list subcommand against a server that holds 2,000 searches and,
+/// like the API, returns 10 rows when no `limit` is sent.
+async fn run_limited(subcommand: &str, extra: &[&str]) -> std::process::Output {
+    let server = MockServer::start().await;
+    for p in ["/2/searches", "/2/searches/noResults"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(|req: &wiremock::Request| {
+                let limit = req
+                    .url
+                    .query_pairs()
+                    .find(|(k, _)| k == "limit")
+                    .map_or(10, |(_, v)| v.parse::<usize>().unwrap());
+                let rows: Vec<Value> = (0..limit.min(2000))
+                    .map(|i| {
+                        serde_json::json!({
+                            "search": format!("mug {i}"), "count": 1, "nbHits": 1, "withFilterCount": 0
+                        })
+                    })
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "searches": rows }))
+            })
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/2/searches/noResultRate"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "rate": 0.1, "count": 20000, "noResultCount": 2000, "dates": []
+        })))
+        .mount(&server)
+        .await;
+    Command::new(alx_bin())
+        .args(["analytics", subcommand, "--since", "7d"])
+        .args(extra)
+        .env("ALGOLIA_APPLICATION_ID", "testapp")
+        .env("ALGOLIA_ANALYTICS_API_KEY", "testkey")
+        .env("ALX_ANALYTICS_BASE_URL", server.uri())
+        .env("ALX_SEARCH_BASE_URL", "http://127.0.0.1:1")
+        .output()
+        .expect("failed to run alx binary")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn analytics_lists_report_the_limit_they_used() {
+    for subcommand in ["top-searches", "no-results"] {
+        for (extra, want) in [(&[][..], 100), (&["--limit", "1000"][..], 1000)] {
+            let output = run_limited(subcommand, extra).await;
+            let v: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+            assert_eq!(v["rows"].as_array().unwrap().len(), want, "{subcommand}");
+            assert_eq!(v["limit"], want, "{subcommand}");
+            assert_eq!(v["limit_reached"], true, "{subcommand}");
+        }
+    }
+}
+
+/// The API maximum is 1000: a larger value used to be lowered silently.
+#[tokio::test(flavor = "multi_thread")]
+async fn analytics_lists_refuse_a_limit_out_of_range() {
+    for subcommand in ["top-searches", "no-results"] {
+        for value in ["0", "1001"] {
+            let output = run_limited(subcommand, &["--limit", value]).await;
+            assert_eq!(output.status.code(), Some(2), "{subcommand} {value}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("1..=1000"));
+        }
+    }
 }
