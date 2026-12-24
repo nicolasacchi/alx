@@ -8,7 +8,7 @@ INSTALL_DIR="${INSTALL_DIR:-$HOME/bin}"
 OS="$(uname -s)"
 case "$OS" in
     Linux)  OS_TARGET="unknown-linux-gnu" ;;
-    Darwin) OS_TARGET="apple-darwin" ;;
+    Darwin) echo "No pre-built binary for macOS: build from source with cargo" >&2; exit 1 ;;
     *)      echo "Unsupported OS: $OS" >&2; exit 1 ;;
 esac
 
