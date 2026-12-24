@@ -75,10 +75,19 @@ struct PersistMeta {
     own_egress_count: usize,
 }
 
+/// A logs host that did not answer: its entries are missing from the counts.
+#[derive(Debug, Clone, Serialize)]
+pub struct FailedHost {
+    pub host: String,
+    pub error: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct OffsiteResponse {
     pub since: String,
     pub total_entries: usize,
+    /// Empty when every host answered; otherwise the result is partial.
+    pub failed_hosts: Vec<FailedHost>,
     pub offsite: Vec<GroupedEntry>,
     pub own_egress: BucketSummary,
     pub keep_benign: BucketSummary,
@@ -112,6 +121,8 @@ pub struct ErrorsResponse {
     pub since: String,
     pub total_checked: usize,
     pub error_count: usize,
+    /// Empty when every host answered; otherwise the result is partial.
+    pub failed_hosts: Vec<FailedHost>,
     pub errors: Vec<ErrorEntry>,
     pub session_ops: SessionOpsSnapshot,
 }
@@ -178,6 +189,16 @@ async fn fetch_and_filter(
 
     let fetch_result = logs_api::fetch_logs_all_hosts(ctx, &app_id, &key).await?;
 
+    let failed = failed_hosts(&fetch_result.hosts);
+    if !failed.is_empty() {
+        ctx.presenter.warn(&format!(
+            "{} of {} logs hosts failed, the result is partial:{}",
+            failed.len(),
+            fetch_result.hosts.len(),
+            format_failed_hosts(&failed)
+        ));
+    }
+
     let cutoff = Utc::now() - since.as_chrono_duration();
     let filtered: Vec<LogEntry> = fetch_result
         .entries
@@ -187,6 +208,25 @@ async fn fetch_and_filter(
         .collect();
 
     Ok((fetch_result, filtered))
+}
+
+fn failed_hosts(hosts: &[logs_api::HostResult]) -> Vec<FailedHost> {
+    hosts
+        .iter()
+        .filter_map(|h| {
+            Some(FailedHost {
+                host: h.host.clone(),
+                error: h.error.clone()?,
+            })
+        })
+        .collect()
+}
+
+fn format_failed_hosts(failed: &[FailedHost]) -> String {
+    failed
+        .iter()
+        .map(|f| format!("\n  {} — FAILED: {}", f.host, f.error))
+        .collect()
 }
 
 fn elapsed_minutes(first: Option<DateTime<Utc>>, last: Option<DateTime<Utc>>) -> Option<i64> {
@@ -604,7 +644,7 @@ fn group_by_ip_referer(items: &[Classified], own_site: &Regex) -> Vec<GroupedEnt
 pub async fn run_offsite(ctx: &AppContext, args: &LogsOffsiteArgs) -> AppResult<()> {
     // Checked before the fetch: a logs call consumes operations quota.
     let own_site = own_site_re(&std::env::var("ALX_OWN_DOMAINS").unwrap_or_default())?;
-    let (_fetch_result, filtered) = fetch_and_filter(ctx, &args.since).await?;
+    let (fetch_result, filtered) = fetch_and_filter(ctx, &args.since).await?;
 
     let ipv4s: Vec<Ipv4Addr> = filtered
         .iter()
@@ -644,6 +684,7 @@ pub async fn run_offsite(ctx: &AppContext, args: &LogsOffsiteArgs) -> AppResult<
     let response = OffsiteResponse {
         since: args.since.to_string(),
         total_entries: filtered.len(),
+        failed_hosts: failed_hosts(&fetch_result.hosts),
         offsite: group_by_ip_referer(&offsite, &own_site),
         own_egress: BucketSummary {
             count: own_egress.len(),
@@ -675,6 +716,13 @@ fn format_offsite_human(r: &OffsiteResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "alx logs offsite — since {}", r.since);
     let _ = writeln!(out, "total entries in window: {}", r.total_entries);
+    if !r.failed_hosts.is_empty() {
+        let _ = writeln!(
+            out,
+            "PARTIAL RESULT, hosts not read:{}",
+            format_failed_hosts(&r.failed_hosts)
+        );
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "offsite (candidate abuse) — {} rows", r.offsite.len());
     for g in r.offsite.iter().take(20) {
@@ -718,7 +766,7 @@ fn format_offsite_human(r: &OffsiteResponse) -> String {
 // ---------------------------------------------------------------------
 
 pub async fn run_errors(ctx: &AppContext, args: &LogsErrorsArgs) -> AppResult<()> {
-    let (_fetch_result, filtered) = fetch_and_filter(ctx, &args.since).await?;
+    let (fetch_result, filtered) = fetch_and_filter(ctx, &args.since).await?;
 
     // L2: this only surfaces referer-allow-list rejections and other
     // non-2xx calls because the fetch layer always requests type=all.
@@ -740,6 +788,7 @@ pub async fn run_errors(ctx: &AppContext, args: &LogsErrorsArgs) -> AppResult<()
         since: args.since.to_string(),
         total_checked: filtered.len(),
         error_count: errors.len(),
+        failed_hosts: failed_hosts(&fetch_result.hosts),
         errors,
         session_ops: ctx.ops.snapshot(),
     };
@@ -755,6 +804,13 @@ fn format_errors_human(r: &ErrorsResponse) -> String {
         "checked {} entries, {} non-200",
         r.total_checked, r.error_count
     );
+    if !r.failed_hosts.is_empty() {
+        let _ = writeln!(
+            out,
+            "PARTIAL RESULT, hosts not read:{}",
+            format_failed_hosts(&r.failed_hosts)
+        );
+    }
     for e in r.errors.iter().take(50) {
         let _ = writeln!(
             out,
@@ -881,6 +937,10 @@ mod tests {
         let response = OffsiteResponse {
             since: "6h".to_string(),
             total_entries: 100,
+            failed_hosts: vec![FailedHost {
+                host: "app-2.algolianet.com".to_string(),
+                error: "HTTP 500".to_string(),
+            }],
             offsite: vec![group],
             own_egress: empty_bucket(),
             keep_benign: empty_bucket(),
@@ -895,6 +955,7 @@ mod tests {
         assert!(rendered.contains("203.0.113.9"));
         assert!(rendered.contains("evil.example"));
         assert!(rendered.contains("64512"));
+        assert!(rendered.contains("app-2.algolianet.com — FAILED: HTTP 500"));
     }
 
     #[test]
@@ -903,6 +964,10 @@ mod tests {
             since: "24h".to_string(),
             total_checked: 500,
             error_count: 1,
+            failed_hosts: vec![FailedHost {
+                host: "app-2.algolianet.com".to_string(),
+                error: "HTTP 500".to_string(),
+            }],
             errors: vec![ErrorEntry {
                 timestamp: Utc::now(),
                 answer_code: 403,
@@ -921,6 +986,7 @@ mod tests {
         assert!(rendered.contains("203.0.113.9"));
         assert!(rendered.contains("/1/indexes/Product/query"));
         assert!(rendered.contains("500")); // total_checked
+        assert!(rendered.contains("app-2.algolianet.com — FAILED: HTTP 500"));
     }
 
     #[test]

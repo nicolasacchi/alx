@@ -491,6 +491,37 @@ async fn one_host_down_still_succeeds() {
     assert_eq!(ok_host["fetched"], json!(1));
 }
 
+/// A count over some of the hosts must not read as a count over all of them.
+#[tokio::test]
+async fn errors_and_offsite_name_the_hosts_that_failed() {
+    let server_up = MockServer::start().await;
+    let server_down = MockServer::start().await; // no mock mounted: any request 404s
+    mount_logs(&server_up, vec![]).await;
+
+    for sub in ["errors", "offsite"] {
+        for (urls, failed) in [
+            (format!("{},{}", server_up.uri(), server_down.uri()), 1),
+            (server_up.uri(), 0),
+        ] {
+            let (args, envs) = (base_args(&["logs", sub]), offsite_env(urls));
+            let output = tokio::task::spawn_blocking(move || spawn_alx(&args, &envs))
+                .await
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{sub}");
+            let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let hosts = json["failed_hosts"].as_array().unwrap();
+            assert_eq!(hosts.len(), failed, "{sub}: {json}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.contains("1 of 2 logs hosts failed"), failed == 1);
+            if failed == 1 {
+                assert_eq!(hosts[0]["host"], json!(server_down.uri()));
+                assert!(stderr.contains(&server_down.uri()), "{stderr}");
+                assert!(!stderr.contains("test-key"), "{stderr}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn all_hosts_down_fails_the_command() {
     let server_down_a = MockServer::start().await;
