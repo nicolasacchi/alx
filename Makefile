@@ -1,4 +1,5 @@
-PREFIX ?= $(HOME)/bin
+# Default matches where `alx` lives on PATH (~/.local/bin).
+PREFIX ?= $(HOME)/.local/bin
 
 .PHONY: build install uninstall
 
@@ -7,7 +8,8 @@ build:
 
 install: build
 	mkdir -p $(PREFIX)
-	cp target/release/alx $(PREFIX)/alx
+	install -m 755 target/release/alx $(PREFIX)/alx.new
+	mv -f $(PREFIX)/alx.new $(PREFIX)/alx
 	@echo "Installed alx to $(PREFIX)/alx"
 	@echo "Make sure $(PREFIX) is on your PATH"
 

@@ -87,7 +87,10 @@ always (so referer-rejected/non-200 entries surface). Merges + dedupes on
 buckets: `offsite`, `own_egress`, `keep_benign`, `crawler`,
 `private_relay_probable`, `asn_unknown`. Each row's `referer_is_own_site`
 comes from `ALX_OWN_DOMAINS` (apex + every subdomain, https only); `offsite`
-exits 1 before any API call if that variable is missing or invalid.
+exits 1 before any API call if that variable is missing or invalid. All three
+print `window` (first/last entry over all the hosts that answered, before
+`--since`): when it is shorter than `--since` and a server returned its full
+1,000 entries, older ones were lost and the counts cover only that period.
 
 ### keys audit — read-only ACL/restriction audit
 

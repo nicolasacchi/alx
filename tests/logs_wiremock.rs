@@ -403,6 +403,31 @@ async fn l4_sample_window_reported() {
     assert_eq!(json["total_entries"], json!(3));
 }
 
+/// `errors` and `offsite` count only what the buffer still holds: they report
+/// the same window as `sample`, over every host and before `--since`.
+#[tokio::test]
+async fn l4_errors_and_offsite_report_the_window_of_sample() {
+    let server_a = MockServer::start().await;
+    let server_b = MockServer::start().await;
+    let now = chrono::Utc::now();
+    for (server, sha1, minutes_ago) in [(&server_a, "sha-a", 90), (&server_b, "sha-b", 2)] {
+        let ts = (now - chrono::Duration::minutes(minutes_ago)).to_rfc3339();
+        let entry = log_entry(sha1, "10.10.10.10", &ts, "200", "Mozilla/5.0", None);
+        mount_logs(server, vec![entry]).await;
+    }
+
+    let envs = offsite_env(format!("{},{}", server_a.uri(), server_b.uri()));
+    let (_, sample) = run_alx_json(base_args(&["logs", "sample"]), envs.clone()).await;
+    assert_eq!(sample["window"]["elapsed_minutes"], json!(88));
+
+    for (sub, count) in [("errors", "total_checked"), ("offsite", "total_entries")] {
+        let (code, json) = run_alx_json(base_args(&["logs", sub]), envs.clone()).await;
+        assert_eq!(code, 0, "{sub}: {json}");
+        assert_eq!(json["window"], sample["window"], "{sub}");
+        assert_eq!(json[count], json!(1), "{sub}: --since still applies");
+    }
+}
+
 // ---------------------------------------------------------------------
 // D7: multi-host fan-out, merge + dedupe, per-host failure tolerance
 // ---------------------------------------------------------------------
