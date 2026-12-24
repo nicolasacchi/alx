@@ -139,7 +139,7 @@ alx analytics revenue --since 30d       # revenue, AOV, transactions, per curren
 | Flag | Applies to | Description |
 |---|---|---|
 | `--since <Nm\|Nh\|Nd>` | all six | Lookback window (default `30d`) |
-| `--limit <N>` | `top-searches`/`no-results` | Max rows |
+| `--limit <N>` | `top-searches`/`no-results` | Max rows, 1 to 1000 (default 100); the result carries `limit` and `limit_reached` |
 | `--region <de\|us>` | all six | Default `de` (EU); 404 gets a "try the other region" suggestion — Algolia doesn't distinguish wrong-region from missing-index |
 
 Always queries `Product` (frontend's primary index) — no `--index` flag.

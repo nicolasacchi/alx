@@ -11,7 +11,7 @@
 use crate::algolia::analytics::{
     self, AddToCartRateResponse, AverageClickPositionResponse, ClickPositionBucket,
     ClickThroughRateResponse, ConversionRateResponse, NoResultRateResponse, NoResultRow,
-    PurchaseRateResponse, Throttle, TopSearchRow,
+    PurchaseRateResponse, Throttle, TopSearchRow, MAX_PAGE_LIMIT,
 };
 use crate::cli::{
     AnalyticsClicksArgs, AnalyticsConversionsArgs, AnalyticsNoResultsArgs, AnalyticsRevenueArgs,
@@ -62,6 +62,18 @@ async fn preflight(ctx: &AppContext, app_id: &str, key: &str) -> AppResult<()> {
     .await
 }
 
+fn limit_reached(rows: usize, limit: u32) -> bool {
+    rows >= limit as usize
+}
+
+/// Human-mode counterpart of the `limit_reached` field ("" when it is false).
+fn limit_note(reached: bool, limit: u32) -> String {
+    if !reached {
+        return String::new();
+    }
+    format!("  showing the first {limit} rows; more may exist (--limit, up to {MAX_PAGE_LIMIT})\n")
+}
+
 // =========================================================================
 // top-searches
 // =========================================================================
@@ -71,6 +83,9 @@ struct TopSearchesOut {
     index: String,
     region: String,
     since: String,
+    limit: u32,
+    /// The row count equals `limit`: the window probably has more rows.
+    limit_reached: bool,
     rows: Vec<TopSearchRow>,
     session_ops: SessionOpsSnapshot,
 }
@@ -90,7 +105,15 @@ pub async fn run_top_searches(ctx: &AppContext, args: &AnalyticsTopSearchesArgs)
     ));
 
     let rows = analytics::top_searches(
-        ctx, &app_id, &key, &region, index, since_days, args.limit, None, &throttle,
+        ctx,
+        &app_id,
+        &key,
+        &region,
+        index,
+        since_days,
+        Some(args.limit),
+        None,
+        &throttle,
     )
     .await?;
 
@@ -98,6 +121,8 @@ pub async fn run_top_searches(ctx: &AppContext, args: &AnalyticsTopSearchesArgs)
         index: index.to_string(),
         region,
         since: args.since.to_string(),
+        limit: args.limit,
+        limit_reached: limit_reached(rows.len(), args.limit),
         rows,
         session_ops: ctx.ops.snapshot(),
     };
@@ -122,6 +147,7 @@ fn render_top_searches_human(r: &TopSearchesOut) -> String {
             ));
         }
     }
+    out.push_str(&limit_note(r.limit_reached, r.limit));
     out.push_str(&format_session_ops_line(&r.session_ops));
     out
 }
@@ -135,6 +161,9 @@ struct NoResultsOut {
     index: String,
     region: String,
     since: String,
+    limit: u32,
+    /// The row count equals `limit`: the window probably has more rows.
+    limit_reached: bool,
     rows: Vec<NoResultRow>,
     overall_rate: NoResultRateResponse,
     session_ops: SessionOpsSnapshot,
@@ -153,7 +182,15 @@ pub async fn run_no_results(ctx: &AppContext, args: &AnalyticsNoResultsArgs) -> 
     // show only one meter" instinct applied to no-results: never show the
     // list without the headline noResultRate).
     let rows = analytics::no_results(
-        ctx, &app_id, &key, &region, index, since_days, args.limit, None, &throttle,
+        ctx,
+        &app_id,
+        &key,
+        &region,
+        index,
+        since_days,
+        Some(args.limit),
+        None,
+        &throttle,
     )
     .await?;
 
@@ -165,6 +202,8 @@ pub async fn run_no_results(ctx: &AppContext, args: &AnalyticsNoResultsArgs) -> 
         index: index.to_string(),
         region,
         since: args.since.to_string(),
+        limit: args.limit,
+        limit_reached: limit_reached(rows.len(), args.limit),
         rows,
         overall_rate,
         session_ops: ctx.ops.snapshot(),
@@ -202,6 +241,7 @@ fn render_no_results_human(r: &NoResultsOut) -> String {
             ));
         }
     }
+    out.push_str(&limit_note(r.limit_reached, r.limit));
     out.push_str(&format_session_ops_line(&r.session_ops));
     out
 }
@@ -943,6 +983,8 @@ mod tests {
             index: "Product".to_string(),
             region: "de".to_string(),
             since: "30d".to_string(),
+            limit: 100,
+            limit_reached: false,
             rows: vec![row("scarpe da corsa", 300), row("crema solare", 210)],
             session_ops: sample_session_ops(),
         };
@@ -956,11 +998,21 @@ mod tests {
     }
 
     #[test]
+    fn limit_note_appears_only_when_the_limit_is_reached() {
+        assert!(!limit_reached(99, 100));
+        assert!(limit_reached(100, 100));
+        assert_eq!(limit_note(false, 100), "");
+        assert!(limit_note(true, 100).contains("first 100 rows"));
+    }
+
+    #[test]
     fn render_top_searches_human_handles_empty_rows() {
         let response = TopSearchesOut {
             index: "Product".to_string(),
             region: "de".to_string(),
             since: "30d".to_string(),
+            limit: 100,
+            limit_reached: false,
             rows: vec![],
             session_ops: sample_session_ops(),
         };
@@ -977,6 +1029,8 @@ mod tests {
             index: "Product".to_string(),
             region: "de".to_string(),
             since: "30d".to_string(),
+            limit: 100,
+            limit_reached: false,
             rows: vec![NoResultRow {
                 search: "query inesistente".to_string(),
                 count: 42,
@@ -1005,6 +1059,8 @@ mod tests {
             index: "Product".to_string(),
             region: "de".to_string(),
             since: "30d".to_string(),
+            limit: 100,
+            limit_reached: false,
             rows: vec![],
             overall_rate: NoResultRateResponse {
                 rate: None,

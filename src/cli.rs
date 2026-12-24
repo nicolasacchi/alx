@@ -1,3 +1,4 @@
+use crate::algolia::analytics::MAX_PAGE_LIMIT;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::fmt;
 use std::str::FromStr;
@@ -200,9 +201,9 @@ pub struct AnalyticsTopSearchesArgs {
     #[arg(long, default_value = "30d")]
     pub since: SinceArg,
 
-    /// Max rows to return
-    #[arg(long)]
-    pub limit: Option<u32>,
+    /// Max rows to return, 1 to 1000 (the API maximum)
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_PAGE_LIMIT)))]
+    pub limit: u32,
 
     /// Analytics region (default: de — EU)
     #[arg(long, value_enum, default_value = "de")]
@@ -215,9 +216,9 @@ pub struct AnalyticsNoResultsArgs {
     #[arg(long, default_value = "30d")]
     pub since: SinceArg,
 
-    /// Max rows to return
-    #[arg(long)]
-    pub limit: Option<u32>,
+    /// Max rows to return, 1 to 1000 (the API maximum)
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_PAGE_LIMIT)))]
+    pub limit: u32,
 
     /// Analytics region (default: de — EU)
     #[arg(long, value_enum, default_value = "de")]

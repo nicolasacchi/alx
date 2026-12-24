@@ -266,7 +266,7 @@ alx analytics revenue --since 30d
 | Flag | Description |
 |---|---|
 | `--since <Nm\|Nh\|Nd>` | Lookback window (default `30d`) |
-| `--limit <N>` | (`top-searches`/`no-results` only) Max rows to return |
+| `--limit <N>` | (`top-searches`/`no-results` only) Max rows, 1 to 1000 (default 100). The result carries `limit` and `limit_reached`; `true` means that more rows may exist |
 | `--region <de\|us>` | Analytics region (default `de` — EU; a 404 gets a suggestion to retry the other region, since Algolia doesn't distinguish "wrong region" from "index not found") |
 
 All six read against `Product`, the frontend's primary search index — no
