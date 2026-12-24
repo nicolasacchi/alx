@@ -177,7 +177,11 @@ alx doctor --jq '.capabilities[] | select(.reachable == false)'
 
 Fans out concurrently across the three per-server hosts
 (`{app}-1|2|3.algolianet.com`), merges + dedupes on `(sha1, timestamp, ip)`,
-and applies `--since` as a client-side filter after fetch.
+and applies `--since` as a client-side filter after fetch. When some hosts fail,
+the command still succeeds on the others, but the result is partial: a warning on
+stderr names them, and so do `failed_hosts` in the output of `offsite` and
+`errors` (empty when every host answered) and `hosts[].error` in `sample`. When
+all of them fail, the command fails.
 
 ```bash
 # Sample the last 2 hours, write durable evidence to disk

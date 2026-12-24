@@ -3,7 +3,7 @@
 //! agent detection (agent.rs) forces JSON regardless of `--human`. `--jq`
 //! pipes the final JSON payload through the system `jq` binary and takes
 //! precedence over both rendering modes. ALL incidental output must go
-//! through `Presenter::progress()` — no raw `eprintln!`/`println!` anywhere
+//! through `Presenter::progress()` or `Presenter::warn()` — no raw `eprintln!`/`println!` anywhere
 //! else in the codebase.
 
 use crate::error::{AppError, AppResult};
@@ -132,6 +132,11 @@ impl Presenter {
                 }
             }
         }
+    }
+
+    /// Always printed, on stderr: something the reader of the result must know.
+    pub fn warn(&self, msg: &str) {
+        eprintln!("{} {msg}", "warning:".yellow().bold());
     }
 
     /// Verbose-gated, always stderr. The only sanctioned channel for
