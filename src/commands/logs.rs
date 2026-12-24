@@ -85,6 +85,8 @@ pub struct FailedHost {
 #[derive(Debug, Serialize)]
 pub struct OffsiteResponse {
     pub since: String,
+    /// Same as `SampleResponse::window`: the period the counts can cover.
+    pub window: WindowSummary,
     pub total_entries: usize,
     /// Empty when every host answered; otherwise the result is partial.
     pub failed_hosts: Vec<FailedHost>,
@@ -119,6 +121,8 @@ pub struct GroupedEntry {
 #[derive(Debug, Serialize)]
 pub struct ErrorsResponse {
     pub since: String,
+    /// Same as `SampleResponse::window`: the period the counts can cover.
+    pub window: WindowSummary,
     pub total_checked: usize,
     pub error_count: usize,
     /// Empty when every host answered; otherwise the result is partial.
@@ -144,7 +148,7 @@ pub struct ErrorEntry {
 
 /// Resolves credentials, fetches across every logs host, and applies the
 /// client-side `--since` filter (D7). Returns both the raw fetch result
-/// (for `sample`'s unfiltered buffer-window reporting, L4) and the
+/// (for the unfiltered buffer-window reporting, L4) and the
 /// filtered entries (what `sample --persist`/`offsite`/`errors` actually
 /// operate on).
 ///
@@ -236,6 +240,24 @@ fn elapsed_minutes(first: Option<DateTime<Utc>>, last: Option<DateTime<Utc>>) ->
     }
 }
 
+/// Unfiltered (whole-buffer) window over every host that answered (L4) — this
+/// is the number that answers "how often must I sample to never miss a
+/// window", and how much of `--since` the counts really cover, which a
+/// `--since`-narrowed view can't answer honestly.
+fn buffer_window(entries: &[LogEntry]) -> WindowSummary {
+    let first = entries.iter().map(|e| e.timestamp).min();
+    let last = entries.iter().map(|e| e.timestamp).max();
+    WindowSummary {
+        first,
+        last,
+        elapsed_minutes: elapsed_minutes(first, last),
+        note: "elapsed = your required sampling interval: this many minutes of traffic \
+               filled the fetched buffer (up to 1,000 entries per host, 7-day retention) \
+               — sample at least this often or you will lose evidence."
+            .to_string(),
+    }
+}
+
 /// UA-only own-egress check (L3), reusing `asn::classify`'s marker match
 /// with a default (unresolved) `AsnInfo` — classification checks the UA
 /// marker before ever looking at ASN, so this is free of any DNS work.
@@ -251,12 +273,7 @@ fn is_own_egress(entry: &LogEntry) -> bool {
 pub async fn run_sample(ctx: &AppContext, args: &LogsSampleArgs) -> AppResult<()> {
     let (fetch_result, filtered) = fetch_and_filter(ctx, &args.since).await?;
 
-    // Unfiltered (whole-buffer) window (L4) — this is the number that
-    // answers "how often must I sample to never miss a window", which a
-    // `--since`-narrowed view can't answer honestly.
-    let merged_first = fetch_result.entries.iter().map(|e| e.timestamp).min();
-    let merged_last = fetch_result.entries.iter().map(|e| e.timestamp).max();
-    let elapsed = elapsed_minutes(merged_first, merged_last);
+    let window = buffer_window(&fetch_result.entries);
 
     let own_egress_count = filtered.iter().filter(|e| is_own_egress(e)).count();
 
@@ -282,9 +299,9 @@ pub async fn run_sample(ctx: &AppContext, args: &LogsSampleArgs) -> AppResult<()
             PersistInput {
                 filtered: &filtered,
                 since: &args.since,
-                window_start: merged_first,
-                window_end: merged_last,
-                elapsed_minutes: elapsed,
+                window_start: window.first,
+                window_end: window.last,
+                elapsed_minutes: window.elapsed_minutes,
                 hosts: &hosts,
                 own_egress_count,
             },
@@ -294,15 +311,7 @@ pub async fn run_sample(ctx: &AppContext, args: &LogsSampleArgs) -> AppResult<()
 
     let response = SampleResponse {
         since: args.since.to_string(),
-        window: WindowSummary {
-            first: merged_first,
-            last: merged_last,
-            elapsed_minutes: elapsed,
-            note: "elapsed = your required sampling interval: this many minutes of traffic \
-                   filled the fetched buffer (up to 1,000 entries per host, 7-day retention) \
-                   — sample at least this often or you will lose evidence."
-                .to_string(),
-        },
+        window,
         total_entries: fetch_result.entries.len(),
         filtered_count: filtered.len(),
         own_egress_count,
@@ -493,14 +502,7 @@ fn host_slug(host: &str) -> String {
 fn format_sample_human(r: &SampleResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "alx logs sample — since {}", r.since);
-    let _ = writeln!(
-        out,
-        "buffer window (unfiltered): {} -> {} ({})",
-        fmt_ts(r.window.first),
-        fmt_ts(r.window.last),
-        fmt_minutes(r.window.elapsed_minutes)
-    );
-    let _ = writeln!(out, "  {}", r.window.note);
+    write_window(&mut out, &r.window);
     let _ = writeln!(
         out,
         "total fetched (unfiltered, deduped): {}",
@@ -542,6 +544,17 @@ fn format_sample_human(r: &SampleResponse) -> String {
         crate::output::format_session_ops_line(&r.session_ops)
     );
     out
+}
+
+fn write_window(out: &mut String, w: &WindowSummary) {
+    let _ = writeln!(
+        out,
+        "buffer window (unfiltered): {} -> {} ({})",
+        fmt_ts(w.first),
+        fmt_ts(w.last),
+        fmt_minutes(w.elapsed_minutes)
+    );
+    let _ = writeln!(out, "  {}", w.note);
 }
 
 fn fmt_ts(ts: Option<DateTime<Utc>>) -> String {
@@ -683,6 +696,7 @@ pub async fn run_offsite(ctx: &AppContext, args: &LogsOffsiteArgs) -> AppResult<
 
     let response = OffsiteResponse {
         since: args.since.to_string(),
+        window: buffer_window(&fetch_result.entries),
         total_entries: filtered.len(),
         failed_hosts: failed_hosts(&fetch_result.hosts),
         offsite: group_by_ip_referer(&offsite, &own_site),
@@ -715,6 +729,7 @@ pub async fn run_offsite(ctx: &AppContext, args: &LogsOffsiteArgs) -> AppResult<
 fn format_offsite_human(r: &OffsiteResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "alx logs offsite — since {}", r.since);
+    write_window(&mut out, &r.window);
     let _ = writeln!(out, "total entries in window: {}", r.total_entries);
     if !r.failed_hosts.is_empty() {
         let _ = writeln!(
@@ -786,6 +801,7 @@ pub async fn run_errors(ctx: &AppContext, args: &LogsErrorsArgs) -> AppResult<()
 
     let response = ErrorsResponse {
         since: args.since.to_string(),
+        window: buffer_window(&fetch_result.entries),
         total_checked: filtered.len(),
         error_count: errors.len(),
         failed_hosts: failed_hosts(&fetch_result.hosts),
@@ -799,6 +815,7 @@ pub async fn run_errors(ctx: &AppContext, args: &LogsErrorsArgs) -> AppResult<()
 fn format_errors_human(r: &ErrorsResponse) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "alx logs errors — since {}", r.since);
+    write_window(&mut out, &r.window);
     let _ = writeln!(
         out,
         "checked {} entries, {} non-200",
@@ -873,16 +890,20 @@ mod tests {
         }
     }
 
+    fn sample_window() -> WindowSummary {
+        WindowSummary {
+            first: Some(Utc::now() - chrono::Duration::minutes(76)),
+            last: Some(Utc::now()),
+            elapsed_minutes: Some(76),
+            note: "sample at least every 76 minutes to avoid gaps".to_string(),
+        }
+    }
+
     #[test]
     fn format_sample_human_renders_window_and_every_host() {
         let response = SampleResponse {
             since: "1h".to_string(),
-            window: WindowSummary {
-                first: Some(Utc::now() - chrono::Duration::minutes(76)),
-                last: Some(Utc::now()),
-                elapsed_minutes: Some(76),
-                note: "sample at least every 76 minutes to avoid gaps".to_string(),
-            },
+            window: sample_window(),
             total_entries: 250,
             filtered_count: 40,
             own_egress_count: 5,
@@ -936,6 +957,7 @@ mod tests {
         };
         let response = OffsiteResponse {
             since: "6h".to_string(),
+            window: sample_window(),
             total_entries: 100,
             failed_hosts: vec![FailedHost {
                 host: "app-2.algolianet.com".to_string(),
@@ -956,12 +978,14 @@ mod tests {
         assert!(rendered.contains("evil.example"));
         assert!(rendered.contains("64512"));
         assert!(rendered.contains("app-2.algolianet.com — FAILED: HTTP 500"));
+        assert!(rendered.contains("(76 min)"));
     }
 
     #[test]
     fn format_errors_human_renders_every_error_entry() {
         let response = ErrorsResponse {
             since: "24h".to_string(),
+            window: sample_window(),
             total_checked: 500,
             error_count: 1,
             failed_hosts: vec![FailedHost {
@@ -987,6 +1011,7 @@ mod tests {
         assert!(rendered.contains("/1/indexes/Product/query"));
         assert!(rendered.contains("500")); // total_checked
         assert!(rendered.contains("app-2.algolianet.com — FAILED: HTTP 500"));
+        assert!(rendered.contains("(76 min)"));
     }
 
     #[test]

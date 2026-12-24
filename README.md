@@ -79,14 +79,14 @@ number as a floor, not the behavioral truth.
 
 ```bash
 cargo build --release              # -> target/release/alx
-make install                       # -> ~/bin (PREFIX=~/.local/bin make install to override)
+make install                       # -> ~/.local/bin (override with PREFIX=...)
 make uninstall                     # remove from PREFIX
 ```
 
 `Makefile` has exactly three targets — `build`, `install` (depends on
 `build`), `uninstall` — no lint/test/release targets wrapped; run
 `cargo test` / `cargo clippy --all-targets -- -D warnings` / `cargo fmt
---check` directly. `PREFIX` defaults to `$HOME/bin`.
+--check` directly. `PREFIX` defaults to `$HOME/.local/bin`.
 
 ```bash
 alx completions bash > ~/.local/share/bash-completion/completions/alx
@@ -182,6 +182,12 @@ the command still succeeds on the others, but the result is partial: a warning o
 stderr names them, and so do `failed_hosts` in the output of `offsite` and
 `errors` (empty when every host answered) and `hosts[].error` in `sample`. When
 all of them fail, the command fails.
+
+All three print `window`: the first and last entry the servers still held, over
+all the hosts that answered and before `--since` is applied, and the minutes
+between them. When it is shorter than `--since` and a server returned its full
+1,000 entries, older ones were lost and the counts cover only that period. With
+several servers one may hold less: see `hosts[]` of `logs sample`.
 
 ```bash
 # Sample the last 2 hours, write durable evidence to disk
